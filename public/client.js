@@ -8,6 +8,8 @@ let username;
 let roomName = "default";
 
 let localStream;
+let mediaStarting = false;
+let callLock = false;
 
 // WebRTC
 let peerConnections = {};
@@ -42,6 +44,7 @@ function joinServer() {
 
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const port = location.protocol === "https:" ? "" : ":3000";
+
     socket = new WebSocket(`${protocol}//${location.hostname}${port}`);
 
     socket.onopen = () => {
@@ -67,12 +70,10 @@ function joinServer() {
         switch (data.type) {
 
             case "user-list":
-                console.log("user list received:", data.users);
                 updateUserList(data.users);
                 break;
 
             case "user-joined":
-                console.log("user joined:", data.name);
                 addUser(data.name);
                 break;
 
@@ -84,14 +85,7 @@ function joinServer() {
                 alert(data.message);
                 return;
 
-            case "initiate-call":
-                console.log("initiate-call ignored (safe mode)");
-                break;
-
-            case "pong":
-                break;
-
-            case "offer": {
+            case "offer":
 
                 if (!data.from || !data.offer) return;
 
@@ -105,14 +99,15 @@ function joinServer() {
 
                 statusDiv.innerText = "Incoming call...";
                 break;
-            }
 
             case "answer": {
                 const pc = peerConnections[data.from];
+
                 if (pc) {
                     await pc.setRemoteDescription(data.answer);
                     await flushIceCandidates(data.from);
                 }
+
                 statusDiv.innerText = `Connected with ${data.from}`;
                 break;
             }
@@ -120,17 +115,19 @@ function joinServer() {
             case "ice-candidate": {
                 const pc = peerConnections[data.from];
 
-                if (pc && pc.remoteDescription) {
+                if (pc && pc.remoteDescription && pc.remoteDescription.type) {
                     await pc.addIceCandidate(data.candidate);
                 } else {
                     if (!iceCandidateBuffer[data.from]) {
                         iceCandidateBuffer[data.from] = [];
                     }
                     iceCandidateBuffer[data.from].push(data.candidate);
-                    console.log(`Buffered ICE candidate from ${data.from}`);
                 }
                 break;
             }
+
+            case "pong":
+                break;
         }
     };
 }
@@ -149,36 +146,30 @@ function startHeartbeat() {
 
 
 // =====================================================
-// 🧊 FLUSH ICE CANDIDATE BUFFER
-// =====================================================
-async function flushIceCandidates(user) {
-    const pc = peerConnections[user];
-    const buffered = iceCandidateBuffer[user];
-    if (!pc || !buffered || buffered.length === 0) return;
-
-    console.log(`Flushing ${buffered.length} buffered ICE candidates for ${user}`);
-
-    for (const candidate of buffered) {
-        await pc.addIceCandidate(candidate);
-    }
-
-    iceCandidateBuffer[user] = [];
-}
-
-
-// =====================================================
-// 🎥 MEDIA
+// 🎥 MEDIA (FIXED)
 // =====================================================
 async function startMedia() {
 
-    if (localStream) return;
+    if (localStream) return localStream;
+    if (mediaStarting) return;
 
-    localStream = await navigator.mediaDevices.getUserMedia({
-        video: true,
-        audio: true
-    });
+    mediaStarting = true;
 
-    localVideo.srcObject = localStream;
+    try {
+        localStream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: true
+        });
+
+        localVideo.srcObject = localStream;
+        return localStream;
+
+    } catch (err) {
+        console.error("Camera error:", err);
+        alert("Camera/mic is already in use or blocked");
+    } finally {
+        mediaStarting = false;
+    }
 }
 
 
@@ -193,25 +184,10 @@ function createPeerConnection(user) {
     }
 
     const pc = new RTCPeerConnection({
-    iceServers: [
-        { urls: "stun:stun.l.google.com:19302" },
-        {
-            urls: "turn:global.relay.metered.ca:80",
-            username: "9cc2f9661f6fd2f04dbd035c",
-            credential: "PQeBLYiiknPinSAM",
-        },
-        {
-            urls: "turn:global.relay.metered.ca:80?transport=tcp",
-            username: "9cc2f9661f6fd2f04dbd035c",
-            credential: "PQeBLYiiknPinSAM",
-        },
-        {
-            urls: "turn:global.relay.metered.ca:443",
-            username: "9cc2f9661f6fd2f04dbd035c",
-            credential: "PQeBLYiiknPinSAM",
-        }
-    ]
-});
+        iceServers: [
+            { urls: "stun:stun.l.google.com:19302" }
+        ]
+    });
 
     peerConnections[user] = pc;
 
@@ -226,12 +202,15 @@ function createPeerConnection(user) {
     };
 
     pc.ontrack = (event) => {
+
         if (!remoteStreams[user]) {
             remoteStreams[user] = new MediaStream();
         }
+
         remoteStreams[user].addTrack(event.track);
 
         let video = document.getElementById(`video-${user}`);
+
         if (!video) {
             video = document.createElement("video");
             video.id = `video-${user}`;
@@ -239,6 +218,7 @@ function createPeerConnection(user) {
             video.playsInline = true;
             document.querySelector(".video-container").appendChild(video);
         }
+
         video.srcObject = remoteStreams[user];
     };
 
@@ -255,9 +235,15 @@ function createPeerConnection(user) {
 
 
 // =====================================================
-// 📞 CALL USER
+// 📞 CALL USER (FIXED)
 // =====================================================
 async function callUser(target) {
+
+    if (callLock) return;
+    callLock = true;
+    setTimeout(() => callLock = false, 3000);
+
+    if (peerConnections[target]) return;
 
     await startMedia();
 
@@ -345,7 +331,29 @@ function hangUp() {
 
 
 // =====================================================
-// 👥 USERS
+// 🧊 ICE BUFFER FLUSH
+// =====================================================
+async function flushIceCandidates(user) {
+
+    const pc = peerConnections[user];
+    const buffer = iceCandidateBuffer[user];
+
+    if (!pc || !buffer) return;
+
+    for (const c of buffer) {
+        try {
+            await pc.addIceCandidate(c);
+        } catch (e) {
+            console.warn("ICE error:", e);
+        }
+    }
+
+    iceCandidateBuffer[user] = [];
+}
+
+
+// =====================================================
+// 👥 USERS UI
 // =====================================================
 function updateUserList(users) {
 
@@ -378,8 +386,6 @@ function removeUser(user) {
     const el = document.getElementById(`user-${user}`);
     if (el) el.remove();
 }
-
-
 // =====================================================
 // 🎛️ CONTROLS
 // =====================================================

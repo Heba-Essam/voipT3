@@ -37,7 +37,7 @@ const server = http.createServer((req, res) => {
 const wss = new WebSocket.Server({ server });
 
 // =====================================================
-// 🏠 ROOMS + CLIENTS
+// 🏠 STATE
 // =====================================================
 const rooms = new Map();
 const clients = new Map();
@@ -51,17 +51,6 @@ function send(ws, data) {
     }
 }
 
-function broadcastRoom(room, data, excludeWs = null) {
-    const users = rooms.get(room);
-    if (!users) return;
-
-    for (const user of users) {
-        if (user.ws !== excludeWs) {
-            send(user.ws, data);
-        }
-    }
-}
-
 function findUser(name) {
     for (const u of clients.values()) {
         if (u.name === name) return u;
@@ -69,11 +58,18 @@ function findUser(name) {
     return null;
 }
 
-// =====================================================
-// 📡 SEND UPDATED USER LIST (IMPORTANT FIX)
-// =====================================================
-function sendUserList(room) {
+function broadcastRoom(room, data, excludeWs = null) {
+    const users = rooms.get(room);
+    if (!users) return;
 
+    for (const u of users) {
+        if (u.ws !== excludeWs) {
+            send(u.ws, data);
+        }
+    }
+}
+
+function sendUserList(room) {
     const users = rooms.get(room);
     if (!users) return;
 
@@ -95,84 +91,62 @@ wss.on("connection", (ws) => {
     let user = null;
 
     ws.on("message", (msg) => {
-
         const data = JSON.parse(msg);
 
-        // =================================================
-        // 🟢 REGISTER
-        // =================================================
-       if (data.type === "register") {
+        // ================= REGISTER =================
+        if (data.type === "register") {
 
-    // prevent duplicate usernames
-    for (const u of clients.values()) {
-        if (u.name === data.name) {
-            send(ws, {
-                type: "error",
-                message: "Username already taken"
+            for (const u of clients.values()) {
+                if (u.name === data.name) {
+                    send(ws, {
+                        type: "error",
+                        message: "Username already taken"
+                    });
+                    return;
+                }
+            }
+
+            user = {
+                ws,
+                name: data.name,
+                room: data.room || "default"
+            };
+
+            clients.set(ws, user);
+
+            if (!rooms.has(user.room)) {
+                rooms.set(user.room, new Set());
+            }
+
+            rooms.get(user.room).add(user);
+
+            console.log(`${user.name} joined ${user.room}`);
+
+            sendUserList(user.room);
+
+            broadcastRoom(user.room, {
+                type: "user-joined",
+                name: user.name
+            }, ws);
+
+            return;
+        }
+
+        // ================= OFFER =================
+        if (data.type === "offer") {
+            const target = findUser(data.target);
+            if (!target) return;
+
+            send(target.ws, {
+                type: "offer",
+                offer: data.offer,
+                from: user.name
             });
             return;
         }
-    }
 
-    user = {
-        ws,
-        name: data.name,
-        room: data.room || "default"
-    };
-
-    clients.set(ws, user);
-
-    if (!rooms.has(user.room)) {
-        rooms.set(user.room, new Set());
-    }
-
-    // ADD user to room first
-    rooms.get(user.room).add(user);
-
-    console.log(`${user.name} joined ${user.room}`);
-
-    // Get everyone in the room except this user
-    const others = [...rooms.get(user.room)]
-        .filter(u => u.name !== user.name)
-        .map(u => u.name);
-
-    // Send the new user the list of people already in the room
-    send(ws, {
-        type: "user-list",
-        users: others
-    });
-
-    // Tell everyone else in the room that this user joined
-    broadcastRoom(user.room, {
-        type: "user-joined",
-        name: user.name
-    }, ws);
-
-    return;
-}
-
-// =================================================
-// 📞 OFFER
-// =================================================
-if (data.type === "offer") {
-
-    const target = findUser(data.target);
-    if (!target) return;
-
-    send(target.ws, {
-        type: "offer",
-        offer: data.offer,
-        from: user.name
-    });
-
-    return;
-}
-
-        // =================================================
-        // ✅ ANSWER
-        // =================================================
+        // ================= ANSWER =================
         if (data.type === "answer") {
-
             const target = findUser(data.target);
             if (!target) return;
 
@@ -181,15 +155,11 @@ if (data.type === "offer") {
                 answer: data.answer,
                 from: user.name
             });
-
             return;
         }
 
-        // =================================================
-        // 🌐 ICE
-        // =================================================
+        // ================= ICE =================
         if (data.type === "ice-candidate") {
-
             const target = findUser(data.target);
             if (!target) return;
 
@@ -198,14 +168,16 @@ if (data.type === "offer") {
                 candidate: data.candidate,
                 from: user.name
             });
-
             return;
+        }
+
+        // ================= PING =================
+        if (data.type === "ping") {
+            send(ws, { type: "pong" });
         }
     });
 
-    // =================================================
-    // ❌ DISCONNECT
-    // =================================================
+    // ================= DISCONNECT =================
     ws.on("close", () => {
 
         if (!user) return;
@@ -218,7 +190,7 @@ if (data.type === "offer") {
             if (room.size === 0) {
                 rooms.delete(user.room);
             } else {
-                sendUserList(user.room); // 🔥 IMPORTANT FIX
+                sendUserList(user.room);
             }
         }
 
@@ -232,8 +204,8 @@ if (data.type === "offer") {
 });
 
 // =====================================================
-// 🚀 START SERVER
+// 🚀 START
 // =====================================================
-server.listen(3000, "0.0.0.0", () => {
-    console.log("Server running on http://0.0.0.0:3000");
+server.listen(process.env.PORT || 3000, "0.0.0.0", () => {
+    console.log("Server running");
 });
