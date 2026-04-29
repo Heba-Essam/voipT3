@@ -193,6 +193,20 @@ function createPeerConnection(user) {
 
     pc.onicecandidate = (event) => {
         if (event.candidate) {
+
+            //////////
+ const c = event.candidate;
+        const parts = c.candidate.split(" ");
+
+        console.log("🧊 ICE Candidate:", {
+            full:       c.candidate,
+            type:       parts[7],        // host / srflx / relay
+            protocol:   parts[2],        // UDP / TCP
+            ip:         parts[4],        // IP address
+            port:       parts[5],        // port
+            foundation: parts[0],
+        });
+            ///////////
             socket.send(JSON.stringify({
                 type: "ice-candidate",
                 candidate: event.candidate,
@@ -224,6 +238,17 @@ function createPeerConnection(user) {
 
     pc.oniceconnectionstatechange = () => {
         console.log(`ICE state with ${user}: ${pc.iceConnectionState}`);
+         const c = event.candidate;
+        const parts = c.candidate.split(" ");
+
+        console.log("🧊 ICE Candidate:", {
+            full:       c.candidate,
+            type:       parts[7],        // host / srflx / relay
+            protocol:   parts[2],        // UDP / TCP
+            ip:         parts[4],        // IP address
+            port:       parts[5],        // port
+            foundation: parts[0],
+        });
     };
 
     localStream.getTracks().forEach(track => {
